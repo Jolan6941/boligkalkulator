@@ -419,14 +419,33 @@ const PROMPT_FIELDS_FULL = `Trekk ut data fra norsk boligannonse. Returner KUN J
 TEKST:
 `;
 
-const PROMPT_ESTIMATE = (p) =>
-  `Norsk eiendomsanalytiker. Estimer utleietall for denne boligen.
-${[p.adresse, p.postnummer, p.kommune].filter(Boolean).join(" ")} | ${p.boligtype || "?"} ${p.eierform || ""} | ${p.areal || "?"}kvm ${p.soverom || "?"}sov | Bygget ${p.byggeaar || "?"} | Pris ${p.prisantydning || "?"}kr | Fellesgjeld ${p.fellesgjeld || 0}kr${p.utleiedel ? " | Har utleiedel" : ""}${p.beskrivelse ? ` | ${String(p.beskrivelse).slice(0, 60)}` : ""}
-Returner KUN JSON:
-{"leieKonservativ":<NOK>,"leieSannsynlig":<NOK>,"leieOptimistisk":<NOK>,"stromMnd":<NOK>,"vedlikeholdAar":<NOK>,"forsikringAar":<NOK>,"antattPrisvekst":<pst>,"internett_mnd":<NOK eller 0>,"diverse_mnd":<NOK eller 0>,"begrunnelse":"<maks 60 ord>"}`;
+const PROMPT_ESTIMATE = (p) => {
+  const loc = [p.adresse, p.postnummer, p.kommune].filter(Boolean).join(", ") || "ukjent";
+  const pris = p.prisantydning ? `${Number(p.prisantydning).toLocaleString("no")} kr` : "ukjent";
+  return `Du er en norsk eiendomsanalytiker. Estimer markedsleie for denne utleieboligen.
 
-const PROMPT_BATCH = `Trekk ut data OG estimer leie fra FINN-annonse. Returner KUN JSON, null der mangler, ikke gjett pris:
-{"adresse":"","postnummer":"","kommune":"","boligtype":"Leilighet","eierform":"Borettslag","energimerke":"","prisantydning":null,"felleskostnader":null,"fellesgjeld":0,"municipalFeesPerYear":null,"areal":null,"soverom":null,"byggeaar":null,"beskrivelse":"","utleiedel":false,"leieKonservativ":null,"leieSannsynlig":null,"leieOptimistisk":null,"stromMnd":null,"vedlikeholdAar":null,"forsikringAar":null,"antattPrisvekst":null,"internett_mnd":null,"diverse_mnd":null,"begrunnelse":""}
+VIKTIG METODIKK:
+- Estimer leie basert på markedsleie — IKKE basert på kjøpesum eller yield
+- Yield er et RESULTAT av leie og pris, aldri en input til leieestimering
+- Bruk: typisk leiepris per kvm i området, antall soverom, standard og beliggenhet
+- Sanity check: beregn yield = (estimert sannsynlig leie × 12) / kjøpesum. Hvis yield < 2,5% bør estimatet dobbelsjekkes og inkluderes som advarsel
+
+BOLIGDATA:
+- Sted: ${loc}
+- Type: ${p.boligtype || "ukjent"} ${p.eierform || ""}
+- Størrelse: ${p.areal ? `${p.areal} kvm` : "ukjent"}, ${p.soverom ? `${p.soverom} soverom` : "ukjent ant. soverom"}
+- Byggeår: ${p.byggeaar || "ukjent"}
+- Kjøpesum: ${pris}
+- Fellesgjeld: ${p.fellesgjeld ? `${Number(p.fellesgjeld).toLocaleString("no")} kr` : "0 kr"}
+- Energimerke: ${p.energimerke || "ukjent"}
+- Utleiedel: ${p.utleiedel ? "ja" : "nei/ukjent"}${p.beskrivelse ? `\n- Info: ${String(p.beskrivelse).slice(0, 120)}` : ""}
+
+Returner KUN JSON (ingen markdown):
+{"leieKonservativ":<NOK/mnd>,"leieSannsynlig":<NOK/mnd>,"leieOptimistisk":<NOK/mnd>,"leieUnsikkerhet":"lav|middels|høy","leieAdvarsler":[<inntil 2 korte varselstrenger, f.eks. "Yield under 3% — sjekk mot Finn/Hybel.no", eller tom liste []>],"begrunnelse":"<maks 80 ord: hvilke faktorer bestemte estimatet — IKKE nevn yield som årsak til leienivå>","stromMnd":<NOK>,"vedlikeholdAar":<NOK>,"forsikringAar":<NOK>,"antattPrisvekst":<pst>,"internett_mnd":<NOK eller 0>,"diverse_mnd":<NOK eller 0>}`;
+};
+
+const PROMPT_BATCH = `Trekk ut data OG estimer markedsleie fra FINN-annonse. Leie skal baseres på markedsleie for tilsvarende boliger i området — IKKE beregnet fra pris/yield. Returner KUN JSON, null der mangler, ikke gjett pris:
+{"adresse":"","postnummer":"","kommune":"","boligtype":"Leilighet","eierform":"Borettslag","energimerke":"","prisantydning":null,"felleskostnader":null,"fellesgjeld":0,"municipalFeesPerYear":null,"areal":null,"soverom":null,"byggeaar":null,"beskrivelse":"","utleiedel":false,"leieKonservativ":null,"leieSannsynlig":null,"leieOptimistisk":null,"leieUnsikkerhet":"middels","leieAdvarsler":[],"stromMnd":null,"vedlikeholdAar":null,"forsikringAar":null,"antattPrisvekst":null,"internett_mnd":null,"diverse_mnd":null,"begrunnelse":""}
 ANNONSE:
 `;
 
@@ -599,7 +618,7 @@ app.post("/api/estimate", async (req, res) => {
   try {
     const p = req.body?.property || {};
     if (!Object.keys(p).length) throw appError(400, "NO_DATA", "Ingen boligdata ble sendt med.");
-    const { text } = await callClaude([{ role: "user", content: PROMPT_ESTIMATE(p) }], 800);
+    const { text } = await callClaude([{ role: "user", content: PROMPT_ESTIMATE(p) }], 1000);
     res.json(extractJson(text));
   } catch (err) {
     handleError(res, err, "estimate");

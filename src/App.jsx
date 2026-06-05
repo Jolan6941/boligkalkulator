@@ -48,6 +48,17 @@ function estimerStorKostnad(alder, areal) {
 }
 
 /* =====================================================================
+   LEIEVALG  —  hvilken leierate brukes i beregningene
+===================================================================== */
+function getEffectiveRent(p) {
+  const valg = p.leieValg || "sannsynlig";
+  if (valg === "konservativ") return Number(p.leieKonservativ) || 0;
+  if (valg === "optimistisk") return Number(p.leieOptimistisk) || 0;
+  if (valg === "egendefinert") return Number(p.leieEgendefinert) || 0;
+  return Number(p.leieSannsynlig) || Number(p.leieKonservativ) || 0;
+}
+
+/* =====================================================================
    KJERNEMOTOR  —  hele analysemodellen
 ===================================================================== */
 function calcMetrics(p, s) {
@@ -82,10 +93,11 @@ function calcMetrics(p, s) {
   const renterMnd = (privatLaan * (s.rente / 100)) / 12;
   const avdragMnd = terminbelop - renterMnd;
 
-  // --- Leie: KONSERVATIV i hovedberegning ---
-  const leieKons = Number(p.leieKonservativ) || 0;
-  const leieSann = Number(p.leieSannsynlig) || 0;
-  const leieOpt = Number(p.leieOptimistisk) || 0;
+  // --- Leie ---
+  const leieKons = Number(p.leieKonservativ) || 0;   // for display
+  const leieSann = Number(p.leieSannsynlig) || 0;    // for display
+  const leieOpt = Number(p.leieOptimistisk) || 0;    // for display
+  const leieEffektiv = getEffectiveRent(p);           // brukt i alle beregninger
   const vakans = (p.vakansrate != null && p.vakansrate !== "" ? Number(p.vakansrate) : s.vakansrate) / 100;
 
   // --- Driftskostnader ---
@@ -94,7 +106,7 @@ function calcMetrics(p, s) {
   const stromMnd = Number(p.stromMnd) || 0; // 0 hvis leietaker betaler selv
   const municipalFeesMnd = (Number(p.municipalFeesPerYear) || 0) / 12;
 
-  const bruttoEffektiv = leieKons * (1 - vakans);
+  const bruttoEffektiv = leieEffektiv * (1 - vakans);
   const nettoLeieMnd = bruttoEffektiv - felleskostnader - vedlikeholdMnd - forsikringMnd - stromMnd - municipalFeesMnd;
 
   // --- Kontantstrøm ---
@@ -112,8 +124,8 @@ function calcMetrics(p, s) {
   const kontantstroemEtterSkattMnd = nettoLeieMnd + netTaxEffectMnd - terminbelop;
 
   // --- Yield & leie/kvm ---
-  const bruttoyield = totalKjopesum > 0 ? ((leieKons * 12) / totalKjopesum) * 100 : 0;
-  const leiePerKvm = areal > 0 ? leieKons / areal : 0;
+  const bruttoyield = totalKjopesum > 0 ? ((leieEffektiv * 12) / totalKjopesum) * 100 : 0;
+  const leiePerKvm = areal > 0 ? leieEffektiv / areal : 0;
 
   // --- Prisvekst & EK-oppbygging ---
   const prisvekstPct = p.antattPrisvekst != null && p.antattPrisvekst !== "" ? Number(p.antattPrisvekst) : s.antattPrisvekst;
@@ -489,6 +501,7 @@ const blank = {
   byggeaar: "", areal: "", soverom: "", eierform: "Borettslag",
   energimerke: "", beskrivelse: "", utleiedel: false,
   leieKonservativ: "", leieSannsynlig: "", leieOptimistisk: "",
+  leieValg: "sannsynlig", leieEgendefinert: "",
   municipalFeesPerYear: "",
   stromMnd: "", vedlikeholdAar: "", forsikringAar: "",
   internett_mnd: "", diverse_mnd: "",
@@ -508,6 +521,8 @@ function AddProperty({ onSave, onCancel, initial }) {
   const [techError, setTechError] = useState("");
   const [showTech, setShowTech] = useState(false);
   const [aiNote, setAiNote] = useState(initial?._aiNote || "");
+  const [aiWarnings, setAiWarnings] = useState(initial?._leieAdvarsler || []);
+  const [aiUnsikkerhet, setAiUnsikkerhet] = useState(initial?._leieUnsikkerhet || "");
   const [usePdfTab, setUsePdfTab] = useState(true);
   const set = (k) => (v) => setF((s) => ({ ...s, [k]: v }));
 
@@ -554,10 +569,13 @@ function AddProperty({ onSave, onCancel, initial }) {
       const r = await aiEstimer(f);
       setF((s) => ({ ...s,
         leieKonservativ: r.leieKonservativ, leieSannsynlig: r.leieSannsynlig, leieOptimistisk: r.leieOptimistisk,
+        leieValg: s.leieValg || "sannsynlig",
         stromMnd: r.stromMnd, vedlikeholdAar: r.vedlikeholdAar, forsikringAar: r.forsikringAar,
         internett_mnd: r.internett_mnd || "", diverse_mnd: r.diverse_mnd || "",
         antattPrisvekst: r.antattPrisvekst }));
       setAiNote(r.begrunnelse || "");
+      setAiWarnings(r.leieAdvarsler || []);
+      setAiUnsikkerhet(r.leieUnsikkerhet || "");
     } catch (e) {
       fail(e, "AI-estimering feilet.");
     }
@@ -566,7 +584,7 @@ function AddProperty({ onSave, onCancel, initial }) {
 
   const save = () => {
     if (!f.prisantydning) { setErr("Prisantydning må fylles ut."); return; }
-    onSave({ ...f, _aiNote: aiNote });
+    onSave({ ...f, _aiNote: aiNote, _leieAdvarsler: aiWarnings, _leieUnsikkerhet: aiUnsikkerhet });
   };
 
   return (
@@ -641,7 +659,47 @@ function AddProperty({ onSave, onCancel, initial }) {
             {loading ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />} {loading ? "Estimerer…" : "Estimer med AI"}
           </button>
         </div>
-        {aiNote && <div style={{ background: `${C.purple}12`, border: `1px solid ${C.purple}30`, borderRadius: 9, padding: "10px 13px", fontSize: 12.5, color: C.textMid, marginBottom: 14, lineHeight: 1.55 }}><Info size={12} style={{ display: "inline", marginRight: 6, verticalAlign: "middle" }} />{aiNote}</div>}
+        {/* AI-leieestimat panel */}
+        {(aiNote || aiWarnings.length > 0) && (
+          <div style={{ background: `${C.purple}10`, border: `1px solid ${C.purple}30`, borderRadius: 9, padding: "12px 14px", marginBottom: 14 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: (aiNote || aiWarnings.length > 0) ? 8 : 0 }}>
+              <Info size={12} color={C.purple} />
+              <span style={{ fontWeight: 700, fontSize: 12, color: C.purple }}>AI-leieestimat</span>
+              {aiUnsikkerhet && (
+                <span style={{ fontSize: 11, fontWeight: 700, borderRadius: 4, padding: "2px 7px",
+                  background: aiUnsikkerhet === "lav" ? `${C.green}22` : aiUnsikkerhet === "middels" ? `${C.amber}22` : `${C.red}22`,
+                  color: aiUnsikkerhet === "lav" ? C.green : aiUnsikkerhet === "middels" ? C.amber : C.red }}>
+                  {aiUnsikkerhet === "lav" ? "Lav usikkerhet" : aiUnsikkerhet === "middels" ? "Middels usikkerhet" : "Høy usikkerhet"}
+                </span>
+              )}
+            </div>
+            {aiNote && <div style={{ fontSize: 12, color: C.textMid, lineHeight: 1.55, marginBottom: aiWarnings.length > 0 ? 8 : 0 }}>{aiNote}</div>}
+            {aiWarnings.map((w, i) => (
+              <div key={i} style={{ fontSize: 11.5, color: C.amber, display: "flex", alignItems: "flex-start", gap: 5, marginTop: 3 }}>
+                <span>⚠</span><span>{w}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Leievalg-selector */}
+        <div style={{ marginBottom: 13 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 600, color: C.textSec, marginBottom: 7 }}>Leienivå brukt i beregning</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {[["konservativ","Konservativ"], ["sannsynlig","Sannsynlig"], ["optimistisk","Optimistisk"], ["egendefinert","Egendefinert"]].map(([v, l]) => (
+              <button key={v} onClick={() => setF(s => ({ ...s, leieValg: v }))}
+                style={{ ...btn(f.leieValg === v ? "primary" : "ghost"), fontSize: 12, padding: "5px 11px" }}>
+                {l}{f.leieValg === v && f[v === "egendefinert" ? "leieEgendefinert" : v === "konservativ" ? "leieKonservativ" : v === "optimistisk" ? "leieOptimistisk" : "leieSannsynlig"] ? ` — ${Math.round(Number(f[v === "egendefinert" ? "leieEgendefinert" : v === "konservativ" ? "leieKonservativ" : v === "optimistisk" ? "leieOptimistisk" : "leieSannsynlig"]) / 1000)}k` : ""}
+              </button>
+            ))}
+          </div>
+          {f.leieValg === "egendefinert" && (
+            <div style={{ marginTop: 10, maxWidth: 200 }}>
+              <Field label="Egendefinert leie" value={f.leieEgendefinert} onChange={set("leieEgendefinert")} type="number" suffix="kr/mnd" />
+            </div>
+          )}
+        </div>
+
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 13 }}>
           <Field label="Leie konservativ" value={f.leieKonservativ} onChange={set("leieKonservativ")} type="number" suffix="kr/mnd" />
           <Field label="Leie sannsynlig" value={f.leieSannsynlig} onChange={set("leieSannsynlig")} type="number" suffix="kr/mnd" />
@@ -1072,7 +1130,7 @@ function calcYearTable(p, m, s) {
     (Number(p.diverse_mnd) || 0);
   const annualOpex = totalOpexMnd * 12;
 
-  const baseMonthlyRent = Number(p.leieSannsynlig) || Number(p.leieKonservativ) || 0;
+  const baseMonthlyRent = getEffectiveRent(p);
 
   // Year 0: purchase snapshot + projected first-year cashflow
   const yr0Gross = baseMonthlyRent * 12;
@@ -1211,7 +1269,7 @@ function calcMonthTable(p, s) {
   const internettMnd = Number(p.internett_mnd) || 0;
   const diverseMnd = Number(p.diverse_mnd) || 0;
   const totalOpexMnd = felleskostnaderMnd + vedlikeholdMnd + forsikringMnd + stromMnd + municipalFeesMnd + internettMnd + diverseMnd;
-  const baseMonthlyRent = Number(p.leieSannsynlig) || Number(p.leieKonservativ) || 0;
+  const baseMonthlyRent = getEffectiveRent(p);
   const otherOpexMnd = stromMnd + internettMnd + diverseMnd;
 
   const now = new Date();
@@ -1337,7 +1395,7 @@ function calcDetailMetrics(p, s) {
   const diverseMnd = Number(p.diverse_mnd) || 0;
   const totalOpexMnd = felleskostnader + vedlikeholdMnd + forsikringMnd + stromMnd + municipalFeesMnd + internettMnd + diverseMnd;
 
-  const grossMonthlyRent = Number(p.leieSannsynlig) || Number(p.leieKonservativ) || 0;
+  const grossMonthlyRent = getEffectiveRent(p);
   const grossAnnualRent = grossMonthlyRent * 12;
   const annualOpex = totalOpexMnd * 12;
   const annualMortgagePayment = terminbelop * 12;
@@ -1562,6 +1620,18 @@ function DetailView({ p, s, onBack, onDelete, onEdit, onSaveDD, onUpdateProperty
                 <Field label="Leie kons." value={p.leieKonservativ} onChange={v => upd({ leieKonservativ: v })} type="number" suffix="kr/mnd" />
                 <Field label="Leie sanns." value={p.leieSannsynlig} onChange={v => upd({ leieSannsynlig: v })} type="number" suffix="kr/mnd" />
                 <Field label="Leie opt." value={p.leieOptimistisk} onChange={v => upd({ leieOptimistisk: v })} type="number" suffix="kr/mnd" />
+                {p.leieValg === "egendefinert" && <Field label="Egendefinert leie" value={p.leieEgendefinert} onChange={v => upd({ leieEgendefinert: v })} type="number" suffix="kr/mnd" />}
+              </div>
+              <div style={{ marginTop: 10 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: C.textSec, marginBottom: 6 }}>Leienivå brukt i beregning</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {[["konservativ","Konservativ"], ["sannsynlig","Sannsynlig"], ["optimistisk","Optimistisk"], ["egendefinert","Egendefinert"]].map(([v, l]) => (
+                    <button key={v} onClick={() => upd({ leieValg: v })}
+                      style={{ ...btn((p.leieValg || "sannsynlig") === v ? "primary" : "ghost"), fontSize: 12, padding: "5px 11px" }}>
+                      {l}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
             <div style={{ marginBottom: 14 }}>
@@ -1878,11 +1948,29 @@ function DetailView({ p, s, onBack, onDelete, onEdit, onSaveDD, onUpdateProperty
 
         {/* Leieinntekter */}
         <div style={{ ...S.card, marginBottom: 14 }}>
-          <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 12, color: C.green }}>Leieinntekter</div>
+          <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10, color: C.green }}>Leieinntekter</div>
+          {p._aiNote && (
+            <div style={{ fontSize: 12, color: C.textMid, lineHeight: 1.55, marginBottom: 8, padding: "8px 10px", background: `${C.purple}0e`, borderRadius: 7, borderLeft: `3px solid ${C.purple}50` }}>
+              <Sparkles size={11} color={C.purple} style={{ display: "inline", marginRight: 5, verticalAlign: "middle" }} />{p._aiNote}
+              {p._leieUnsikkerhet && (
+                <span style={{ marginLeft: 8, fontSize: 11, fontWeight: 700, borderRadius: 4, padding: "1px 6px",
+                  background: p._leieUnsikkerhet === "lav" ? `${C.green}22` : p._leieUnsikkerhet === "middels" ? `${C.amber}22` : `${C.red}22`,
+                  color: p._leieUnsikkerhet === "lav" ? C.green : p._leieUnsikkerhet === "middels" ? C.amber : C.red }}>
+                  {p._leieUnsikkerhet === "lav" ? "Lav usikkerhet" : p._leieUnsikkerhet === "middels" ? "Middels usikkerhet" : "Høy usikkerhet"}
+                </span>
+              )}
+            </div>
+          )}
+          {p._leieAdvarsler?.length > 0 && p._leieAdvarsler.map((w, i) => (
+            <div key={i} style={{ fontSize: 12, color: C.amber, display: "flex", gap: 5, alignItems: "flex-start", marginBottom: 5 }}>
+              <span>⚠</span><span>{w}</span>
+            </div>
+          ))}
           <KpiRow label="Konservativ leieinntekt/mnd" value={fmt.kr(Number(p.leieKonservativ) || 0)} />
           <KpiRow label="Sannsynlig leieinntekt/mnd" value={fmt.kr(Number(p.leieSannsynlig) || 0)} />
           <KpiRow label="Optimistisk leieinntekt/mnd" value={fmt.kr(Number(p.leieOptimistisk) || 0)} />
-          <KpiRow label="Brukt i beregning (sanns.)" value={`${fmt.kr(dm.d_grossMonthlyRent)}/mnd`} strong />
+          {p.leieValg === "egendefinert" && <KpiRow label="Egendefinert leie" value={fmt.kr(Number(p.leieEgendefinert) || 0)} />}
+          <KpiRow label={`Brukt i beregning (${p.leieValg || "sannsynlig"})`} value={`${fmt.kr(dm.d_grossMonthlyRent)}/mnd`} strong />
           <KpiRow label="Brutto leieinntekt per år" value={fmt.kr(dm.d_grossAnnualRent)} />
           <KpiRow label="Leievekst (KPI)" value={`${p.kpi_leie_pst !== "" && p.kpi_leie_pst != null ? p.kpi_leie_pst : 3}% per år fra år 2`} color={C.textSec} />
         </div>
